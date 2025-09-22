@@ -1,23 +1,49 @@
-# Laplace Noise Optimization
+# PALM: PML-Adaptive Laplace Mechanism
 
-This project implements an optimization solver for finding optimal noise scales in a privacy-preserving mechanism. The optimization problem minimizes the sum of noise scales while ensuring differential privacy constraints are satisfied.
+This project implements the **PML-Adaptive Laplace Mechanism (PALM)**, a privacy-preserving mechanism that optimizes noise scales for query workloads under Pufferfish with Maximum Likelihood (PML) privacy constraints. PALM addresses the limitation of standard Laplace mechanisms by applying customized noise scales to different queries based on their individual characteristics, significantly improving the privacy-utility trade-off.
 
 ## Requirements
 
 - Python 3.8 or later
 - Dependencies listed in `requirements.txt`
 
-## Problem Description
+## Algorithm Overview
 
-The optimization problem minimizes:
-\[
-\sum_{l=1}^m b_l^p
-\]
+PALM addresses the problem where individual queries in a workload matrix exhibit substantial scale disparities. For example, one query might compute an average while another calculates a total count, yielding outputs differing by a factor of n (database size). The standard Laplace mechanism, which uses uniform noise scales based on global sensitivity, can severely degrade accuracy for queries with lower variability.
 
-Subject to privacy constraints:
-\[
-\max_{j_1, j_2} \frac{1}{\sum_{j \neq j_2} \alpha \exp \left( \frac{1}{n} \sum_{l=1}^m \frac{|w_{lj} - w_{l j_1}|}{b_l} \right) + [1 - (k-1)\alpha] \exp \left( \frac{1}{n} \sum_{l=1}^m \frac{|w_{l j_2} - w_{l j_1}|}{b_l} \right)} \leq \exp(\epsilon)
-\]
+### Query Model
+
+PALM considers query release by perturbing outputs with Laplace noise using query-specific scales:
+
+```
+Z^m = W^{m×N} · Y^N + N^m,  where N_l ~ Lap(b_l)
+```
+
+Where:
+- `W^{m×N}` is the query workload matrix (m queries, N classes)
+- `Y^N` is the database representation
+- `{b_l}` are the customized noise scales for each query l
+- Noise components are independent across queries
+
+### Optimization Problem
+
+The algorithm solves the following nonlinear optimization problem:
+
+**Minimize:** `∑(l=1 to m) b_l^p` (expected ℓ_p-norm of noise error)
+
+**Subject to:** PML privacy constraint:
+```
+max_{j1,j2} [ 1 / (∑_{j≠j2} α·exp(-||w'_{:,j} - w'_{:,j1}||_1 / n) + [1-(N-1)α]·exp(-||w'_{:,j2} - w'_{:,j1}||_1 / n)) ] ≤ exp(ε_total)
+```
+
+Where `w'_{:,j} = [w_{1j}/b_1, w_{2j}/b_2, ..., w_{mj}/b_m]^T` is the scaled workload matrix.
+
+### Key Features
+
+- **Query-specific noise scaling**: Each query gets optimized noise based on its sensitivity
+- **PML privacy guarantee**: Stronger than differential privacy for certain threat models  
+- **Nonlinear optimization**: Uses advanced solvers (SLSQP, trust-constr) for nonconvex constraints
+- **Utility optimization**: Minimizes expected noise error while maintaining privacy
 
 ## Installation
 
@@ -47,19 +73,26 @@ Basic usage example:
 from src.optimizer import optimize_noise_with_uniform_baseline
 import numpy as np
 
-# Generate random weight matrix
-W = np.random.rand(10, 5)  # 10 queries, 5 classes
+# Define query workload matrix
+# Example: 10 queries over 5 data classes
+W = np.random.rand(10, 5)  # Shape: (m queries, N classes)
 
-# Optimize noise scales (recommended method)
+# Optimize noise scales using PALM
 b_opt = optimize_noise_with_uniform_baseline(
     W=W,
-    p=2,           # L2 norm
-    alpha=0.1,     # Prior distribution parameter
-    epsilon=1.0,   # Privacy budget
-    n=100          # Data size
+    p=2,           # Lp norm for utility measure (p=2 minimizes variance)
+    alpha=0.1,     # Prior distribution parameter (α ∈ (0, 1/N])
+    epsilon=1.0,   # Total privacy budget (ε_total)
+    n=100          # Database size
 )
 
-print("Optimal noise scales:", b_opt)
+print("Optimal noise scales for each query:", b_opt)
+
+# Apply noise to query results
+query_results = W @ database_vector  # True query outputs
+noisy_results = query_results + np.array([
+    np.random.laplace(0, scale) for scale in b_opt
+])
 ```
 
 ### Alternative (not recommended)
@@ -75,10 +108,16 @@ b_opt = optimize_noise(W=W, p=2, alpha=0.1, epsilon=1.0, n=100)
 
 ## Project Structure
 
-- `src/optimizer.py`: Core optimization logic
-- `src/utils.py`: Utility functions for numerical stability and validation
-- `src/plot.py`: Visualization functions
-- `main.py`: Example usage script
+- `src/optimizer.py`: Core PALM optimization algorithms
+  - `optimize_noise_with_uniform_baseline()`: Recommended stable implementation
+  - `optimize_noise()`: Original implementation (not recommended)
+  - `compare_with_baseline()`: Performance comparison utilities
+- `src/utils.py`: Utility functions for constraint validation and baseline computation
+  - `compute_constraint_value()`: PML constraint evaluation
+  - `validate_solution()`: Solution verification
+  - `compute_uniform_baseline()`: Uniform noise baseline calculation
+- `src/plot.py`: Visualization functions for optimization results
+- `requirements.txt`: Python dependencies
 
 ## Running Tests
 
@@ -86,14 +125,25 @@ b_opt = optimize_noise(W=W, p=2, alpha=0.1, epsilon=1.0, n=100)
 pytest
 ```
 
-## Features
+## Technical Features
 
-- Numerical stability using log-sum-exp trick
-- Efficient constraint handling
-- Visualization of optimization results
+### Algorithm Implementation
+- **Nonlinear optimization**: Uses SciPy's SLSQP and trust-constr methods for handling nonconvex PML constraints
+- **Multiple solver strategies**: Automatic fallback between optimization methods for robustness
+- **Numerical stability**: Log-sum-exp tricks and careful handling of exponential terms
+- **Constraint validation**: Rigorous verification of PML privacy bounds
 
-- Validation of privacy constraints
-- Baseline comparison with uniform noise 
+### Optimization Enhancements  
+- **Smart initialization**: Uses uniform baseline as starting point for better convergence
+- **Constraint relaxation**: Adaptive tolerance adjustment for numerical stability
+- **Solution repair**: Automatic scaling when solutions slightly violate constraints
+- **Regularization**: Prevents extreme noise scale values
+
+### Utility Functions
+- **Baseline comparison**: Compare PALM performance against uniform Laplace mechanism
+- **Visualization tools**: Plot optimization results and convergence behavior  
+- **Matrix condition checking**: Detect ill-conditioned workload matrices
+- **Performance metrics**: Utility improvement quantification 
 
 ## Running Experiments in Jupyter Notebook
 
